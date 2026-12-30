@@ -1,0 +1,226 @@
+namespace bloodchoose
+
+// bloodchoose: a tiny `choose` clone written in Blood (pre-alpha 0.0.28).
+// Picks columns from each input line: `bloodchoose 0 2`, ranges `1:3`
+// (inclusive), open ranges `2:` / `:2`, negative indices from the end.
+
+pub struct Selector {
+    lo: i64,
+    hi: i64,
+    open_lo: bool,
+    open_hi: bool,
+}
+
+pub fn is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8
+}
+
+// Split one line into fields. Empty delim means runs of whitespace.
+pub fn split_fields(line: str, delim: str) -> Vec<str> {
+    let fields: Vec<str> = []
+    let bytes: [u8] = line
+    if delim.len() == 0u64 {
+        let i: u64 = 0u64
+        while i < bytes.len() {
+            while i < bytes.len() && is_space(bytes[i]) { i += 1u64 }
+            if i >= bytes.len() { break }
+            let start = i
+            while i < bytes.len() && !is_space(bytes[i]) { i += 1u64 }
+            fields.push(line[start..i].clone())
+        }
+        return move fields
+    }
+    let d: [u8] = delim
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i + d.len() <= bytes.len() {
+        let hit = true
+        let j: u64 = 0u64
+        while j < d.len() {
+            if bytes[i + j] != d[j] { hit = false }
+            j += 1u64
+        }
+        if hit {
+            fields.push(line[start..i].clone())
+            i += d.len()
+            start = i
+        } else {
+            i += 1u64
+        }
+    }
+    fields.push(line[start..bytes.len()].clone())
+    move fields
+}
+
+pub fn parse_selector(text: str) -> Selector fails { std.Malformed } {
+    let bytes: [u8] = text
+    let colon: i64 = -1i64
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 58u8 { colon = i.to_i64() }
+        i += 1u64
+    }
+    if colon < 0i64 {
+        let n = parse_index(text)?
+        return Selector { lo: n, hi: n, open_lo: false, open_hi: false }
+    }
+    let c = colon.to_u64()
+    let left = text[0..c].clone()
+    let right = text[c + 1u64..text.len()].clone()
+    let sel = Selector { lo: 0i64, hi: 0i64, open_lo: left.len() == 0u64, open_hi: right.len() == 0u64 }
+    if !sel.open_lo { sel.lo = parse_index(left)? }
+    if !sel.open_hi { sel.hi = parse_index(right)? }
+    sel
+}
+
+pub fn parse_index(text: str) -> i64 fails { std.Malformed } {
+    let r: Option<i64> = try std.num.parse_i64(text)
+    if r is .Some(v) { return v }
+    fail std.Malformed { at: 0u64 }
+}
+
+pub fn resolve(idx: i64, count: u64) -> i64 {
+    if idx < 0i64 { count.to_i64() + idx } else { idx }
+}
+
+// Render one line: selected fields joined by out_delim. Missing fields
+// are skipped; a line with no selected field renders empty.
+pub fn choose_line(line: str, delim: str, out_delim: str, sels: Vec<Selector>) -> str {
+    let fields = split_fields(line, delim)
+    let picked: Vec<str> = []
+    let si: u64 = 0u64
+    while si < sels.len() {
+        let sel = sels[si]
+        si += 1u64
+        let lo = if sel.open_lo { 0i64 } else { resolve(sel.lo, fields.len()) }
+        let hi = if sel.open_hi { fields.len().to_i64() - 1i64 } else { resolve(sel.hi, fields.len()) }
+        let step: i64 = if hi >= lo { 1i64 } else { -1i64 }
+        let cur = lo
+        while true {
+            if cur >= 0i64 && cur < fields.len().to_i64() {
+                picked.push(fields[cur.to_u64()].clone())
+            }
+            if cur == hi { break }
+            cur += step
+        }
+    }
+    std.text.join(picked, out_delim)
+}
+
+pub fn unescape(text: str) -> str {
+    if text == "\\t" { return "\t" }
+    if text == "\\n" { return "\n" }
+    if text == "\\s" { return " " }
+    text.clone()
+}
+
+pub fn usage() -> str {
+    "bloodchoose 0.1.0 -- pick columns from lines, written in Blood\nusage: bloodchoose [OPTIONS] SELECTOR... [FILE]\n  SELECTOR      column index (0-based, -1 = last), range 1:3 (inclusive),\n                open range 2: or :2; repeatable, order is kept\n  -f DELIM      input delimiter (default: runs of whitespace; \\t works)\n  -d DELIM      output delimiter (default: space, or DELIM when -f is set)\n  --help        this help\n  --version     version\nReads FILE, or stdin when no file (or FILE is -). Missing columns are skipped.\n"
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let delim = ""
+        let out_delim = ""
+        let out_set = false
+        let sels: Vec<Selector> = []
+        let file = ""
+        let ai: u64 = 0u64
+        while ai < args.len() {
+            let a = args[ai].clone()
+            ai += 1u64
+            if a == "--help" || a == "-h" {
+                std.sys.Stdio.write_out(usage())?
+                return
+            } else if a == "--version" {
+                std.sys.Stdio.write_out("bloodchoose 0.1.0 (Blood 0.0.28)\n")?
+                return
+            } else if a == "-f" || a == "-d" {
+                if ai >= args.len() {
+                    std.sys.Stdio.eprintln("bloodchoose: ${a} needs a delimiter")
+                    std.os.exit(2u8)
+                }
+                if a == "-f" { delim = unescape(args[ai]) } else { out_delim = unescape(args[ai]); out_set = true }
+                ai += 1u64
+            } else if a.starts_with("-f") && a.len() > 2u64 {
+                delim = unescape(a[2u64..a.len()].clone())
+            } else if a.starts_with("-d") && a.len() > 2u64 {
+                out_delim = unescape(a[2u64..a.len()].clone())
+                out_set = true
+            } else {
+                let parsed = try parse_selector(a)
+                if parsed is .Ok(sel) {
+                    sels.push(sel)
+                } else if file.len() == 0u64 {
+                    file = a
+                } else {
+                    std.sys.Stdio.eprintln("bloodchoose: unexpected argument ${a}")
+                    std.os.exit(2u8)
+                }
+            }
+        }
+        if sels.len() == 0u64 {
+            std.sys.Stdio.eprintln(usage())
+            std.os.exit(2u8)
+        }
+        if !out_set {
+            out_delim = if delim.len() > 0u64 { delim.clone() } else { " " }
+        }
+        let data = if file.len() == 0u64 || file == "-" {
+            std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+        } else {
+            let read = try std.sys.Fs.read(file)
+            if read is .Ok(bytes) {
+                let buf = std.bytes.Bytes.new()
+                buf.push_bytes(bytes)
+                buf
+            } else {
+                std.sys.Stdio.eprintln("bloodchoose: cannot read ${file}")
+                std.os.exit(1u8)
+                std.bytes.Bytes.new()
+            }
+        }
+        let text_r = try data.to_str()
+        if text_r is .Err(_) {
+            std.sys.Stdio.eprintln("bloodchoose: input is not valid UTF-8")
+            std.os.exit(1u8)
+        }
+        let text = text_r.ok() ?? ""
+        let out = std.bytes.Bytes.new()
+        let lines = text.lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            out.push_str(choose_line(lines[li], delim, out_delim, sels))
+            out.push_str("\n")
+            li += 1u64
+        }
+        std.sys.Stdio.write_out(out.view_of())?
+    }
+}
+
+test "whitespace columns" {
+    let sels: Vec<Selector> = []
+    sels.push(Selector { lo: 0i64, hi: 0i64, open_lo: false, open_hi: false })
+    sels.push(Selector { lo: 2i64, hi: 2i64, open_lo: false, open_hi: false })
+    assert choose_line("a  b\tc d", "", " ", sels) == "a c"
+    assert choose_line("only", "", " ", sels) == "only"
+}
+
+test "delimiter and range" {
+    let sels: Vec<Selector> = []
+    let r = try parse_selector("1:3")
+    assert r.is_ok()
+    sels.push(r.ok() ?? Selector { lo: 0i64, hi: 0i64, open_lo: false, open_hi: false })
+    assert choose_line("a,b,c,d,e", ",", "|", sels) == "b|c|d"
+    assert split_fields("a,,c", ",").len() == 3u64
+}
+
+test "negative and open ranges" {
+    let sels: Vec<Selector> = []
+    let r = try parse_selector("-2:")
+    sels.push(r.ok() ?? Selector { lo: 0i64, hi: 0i64, open_lo: false, open_hi: false })
+    assert choose_line("a b c d", "", "-", sels) == "c-d"
+    let bad = try parse_selector("nope")
+    assert bad.is_err()
+}
